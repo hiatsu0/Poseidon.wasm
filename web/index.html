@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Poseidon SQF — running in WebAssembly</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e;
+          --accent:#3fb950; --accent2:#58a6ff; --err:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font-family:"Segoe UI",system-ui,sans-serif; line-height:1.5; }
+  header { padding:24px 28px 16px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:20px; font-weight:650; }
+  h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; }
+  main { max-width:920px; margin:0 auto; padding:22px 20px 60px; }
+  .status { font-size:13px; color:var(--mut); margin-bottom:14px; }
+  .status.ready { color:var(--accent); }
+  .status.error { color:var(--err); }
+  .io { display:flex; gap:8px; margin-bottom:14px; }
+  textarea, input[type=text] {
+    flex:1; background:var(--panel); color:var(--fg); border:1px solid var(--edge);
+    border-radius:8px; padding:11px 13px; font-family:"Cascadia Code",Consolas,monospace;
+    font-size:14px; resize:vertical; }
+  button { background:#21262d; color:var(--fg); border:1px solid var(--edge);
+    border-radius:8px; padding:0 18px; font-size:14px; cursor:pointer; font-weight:600; }
+  button:hover { border-color:var(--accent2); color:#fff; }
+  button.run { background:var(--accent); color:#04130a; border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .examples { margin:6px 0 18px; display:flex; flex-wrap:wrap; gap:7px; }
+  .examples button { padding:5px 11px; font-size:12.5px; font-weight:500;
+    font-family:"Cascadia Code",Consolas,monospace; }
+  #log { background:#010409; border:1px solid var(--edge); border-radius:8px; padding:14px 16px;
+    font-family:"Cascadia Code",Consolas,monospace; font-size:13.5px; min-height:240px;
+    white-space:pre-wrap; overflow:auto; }
+  .line .in  { color:var(--accent2); }
+  .line .out { color:var(--fg); }
+  .line .out.err { color:var(--err); }
+  .line { margin-bottom:8px; }
+  footer { color:var(--mut); font-size:12px; margin-top:20px; border-top:1px solid var(--edge);
+    padding-top:14px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Poseidon SQF Evaluator <span class="wa">· WebAssembly</span></h1>
+  <p>The original <em>Arma: Cold War Assault</em> (Operation Flashpoint) script interpreter,
+     compiled from C++ to WASM with Emscripten. Pure engine code — no native plugins.</p>
+</header>
+<main>
+  <div id="status" class="status">Loading WebAssembly module…</div>
+
+  <div class="io">
+    <input id="expr" type="text" spellcheck="false"
+           placeholder="Type an SQF expression and press Enter…" value="1 + 2 * 3" disabled />
+    <button id="run" class="run" disabled>Evaluate</button>
+  </div>
+
+  <div class="examples" id="examples"></div>
+
+  <div id="log"></div>
+
+  <footer>
+    Engine source: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a>
+    (GPL-3.0). This is an unofficial experimental web port and is not affiliated with or endorsed
+    by Bohemia Interactive; not an “Arma” product. Game data is not included.
+  </footer>
+</main>
+
+<script src="dist/poseidon_evaluator.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  const statusEl = $("status"), logEl = $("log"), exprEl = $("expr"), runEl = $("run");
+  let mod = null;
+
+  const EXAMPLES = [
+    '1 + 2 * 3',
+    'sqrt 144',
+    'sin 30',
+    'format ["%1 squared is %2", 9, 9*9]',
+    'count [1,2,3,4,5,6]',
+    '"OFP" + " " + "lives"',
+    '[1,2,3,4] select 2',
+    'if (3 > 2) then {"true branch"} else {"false branch"}',
+    'round 3.7',
+    'floor 9.99',
+  ];
+
+  function append(input, output, isErr) {
+    const div = document.createElement("div");
+    div.className = "line";
+    const cleaned = (output || "").replace(/\n+$/,"");
+    div.innerHTML = `<span class="in">SQF&gt; </span><span>${escapeHtml(input)}</span>\n` +
+                    `<span class="out${isErr?' err':''}">  ⇒ ${escapeHtml(cleaned)}</span>`;
+    logEl.appendChild(div);
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+  function escapeHtml(s){ return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+  function evaluate(expr) {
+    if (!mod || !expr.trim()) return;
+    let out, isErr = false;
+    try { out = mod.evalSqf(expr); }
+    catch (e) { out = "exception: " + e; isErr = true; }
+    if (/error|undefined|missing/i.test(out)) isErr = true;
+    append(expr, out, isErr);
+  }
+
+  EXAMPLES.forEach(ex => {
+    const b = document.createElement("button");
+    b.textContent = ex;
+    b.onclick = () => { exprEl.value = ex; evaluate(ex); exprEl.focus(); };
+    $("examples").appendChild(b);
+  });
+
+  runEl.onclick = () => evaluate(exprEl.value);
+  exprEl.addEventListener("keydown", e => { if (e.key === "Enter") evaluate(exprEl.value); });
+
+  PoseidonEvaluator().then(m => {
+    mod = m;
+    statusEl.textContent = "WebAssembly module ready — SQF interpreter live.";
+    statusEl.className = "status ready";
+    exprEl.disabled = runEl.disabled = false;
+    exprEl.focus();
+    append("sin 30  // ARMA scripting uses degrees", mod.evalSqf("sin 30"));
+  }).catch(e => {
+    statusEl.textContent = "Failed to load WASM module: " + e;
+    statusEl.className = "status error";
+  });
+</script>
+</body>
+</html>

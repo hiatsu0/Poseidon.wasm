@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>CWA demo — WebAssembly boot</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e; --accent:#3fb950; --accent2:#58a6ff; --err:#f85149; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:"Segoe UI",system-ui,sans-serif; }
+  header { padding:18px 24px 12px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:19px; } h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; max-width:880px; }
+  main { max-width:920px; margin:0 auto; padding:18px 16px 50px; }
+  #status { font-size:13px; color:var(--mut); margin-bottom:10px; }
+  .stage { background:#000; border:1px solid var(--edge); border-radius:10px; overflow:hidden; }
+  canvas { display:block; width:100%; height:auto; aspect-ratio:4/3; background:#000; }
+  #hud { margin-top:10px; font-family:"Cascadia Code",Consolas,monospace; font-size:13px; color:var(--accent2);
+         background:#010409; border:1px solid var(--edge); border-radius:8px; padding:10px 12px; white-space:pre-wrap; }
+  .note { margin-top:12px; color:var(--mut); font-size:12.5px; line-height:1.6; }
+  footer { color:var(--mut); font-size:12px; margin-top:16px; border-top:1px solid var(--edge); padding-top:12px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ARMA: Cold War Assault demo — booting in the browser <span class="wa">· WebAssembly</span>
+      <button id="reloadBtn" onclick="location.reload()" title="Reload (also F5 / Ctrl+R, even while the game has focus)"
+              style="float:right;font:inherit;font-size:13px;color:var(--fg);background:var(--panel);
+                     border:1px solid var(--edge);border-radius:6px;padding:5px 12px;cursor:pointer">↻ Reload</button>
+  </h1>
+  <p>The real <code>GameDemoApplication</code> (Poseidon engine, WebGL2) booting from the demo data
+     preloaded into the browser filesystem. Press <strong>Esc</strong> to free the mouse, then
+     <strong>F5</strong> / <strong>Ctrl+R</strong> (or the Reload button) to get the latest build —
+     these work even while the game has keyboard focus.</p>
+</header>
+<main>
+  <div id="status">Loading demo data (~150&nbsp;MB) + WebAssembly…</div>
+  <div class="stage"><canvas id="canvas" width="800" height="600" tabindex="-1"></canvas></div>
+  <div id="hud">waiting for data + module…</div>
+  <div class="note">
+    First load streams the ~150&nbsp;MB game-data package into memory, then the engine boots. Watch the
+    HUD / DevTools console for progress. This is an experimental, unofficial web port — not an
+    “Arma” product.
+  </div>
+  <footer>
+    Engine: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a> (GPL-3.0).
+    Game data: ARMA Cold War Assault Remastered Demo (APL-SA).
+  </footer>
+</main>
+<script>
+  // Bump on every rebuild so a reload fetches the fresh game.wasm (see locateFile).
+  window.CWR_BUILD = '14';
+
+  // The game canvas (SDL) swallows keyboard input, so F5 / Ctrl+R never reach the
+  // browser once it has focus — leaving you stuck on a cached build. Intercept them
+  // in the capture phase (before SDL) and reload explicitly.
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R'))) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      location.reload();
+    }
+  }, true);
+
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print:    t => console.log(t),
+    printErr: t => console.warn(t),
+    // gamedata.* live in _localdata/, game.wasm in dist/. Route each.
+    // Cache-bust the code (game.wasm) on each build via CWR_BUILD; leave the
+    // 152 MB gamedata.data uncached-busted so it isn't re-downloaded every load.
+    locateFile: function (path) {
+      if (path.endsWith('.data')) return '_localdata/' + path;
+      if (path.endsWith('.wasm')) return 'dist/' + path + '?v=' + window.CWR_BUILD;
+      return 'dist/' + path;
+    },
+    setStatus: function (t) { var s = document.getElementById('status'); if (s && t) s.textContent = t; },
+    onRuntimeInitialized: function () {
+      var s = document.getElementById('status');
+      s.textContent = "WebAssembly runtime ready — booting engine…";
+      s.style.color = "var(--accent)";
+    }
+  };
+</script>
+<!-- data package first (registers a run dependency the runtime waits for), then the engine -->
+<script src="_localdata/gamedata.js"></script>
+<script>
+  // Load the engine with a cache-busting version so reloads pick up new builds.
+  var _s = document.createElement('script');
+  _s.src = 'dist/game.js?v=' + window.CWR_BUILD;
+  document.body.appendChild(_s);
+</script>
+</body>
+</html>

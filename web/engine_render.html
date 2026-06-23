@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EngineGL33 first WebGL2 frame — WebAssembly</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e; --accent:#3fb950; --accent2:#58a6ff; --err:#f85149; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:"Segoe UI",system-ui,sans-serif; }
+  header { padding:22px 28px 14px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:20px; } h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; max-width:860px; }
+  main { max-width:880px; margin:0 auto; padding:22px 20px 50px; }
+  #status { font-size:13px; color:var(--mut); margin-bottom:12px; }
+  .stage { background:#000; border:1px solid var(--edge); border-radius:10px; overflow:hidden; }
+  canvas { display:block; width:100%; height:auto; aspect-ratio:4/3; background:#000; }
+  #hud { margin-top:10px; font-family:"Cascadia Code",Consolas,monospace; font-size:13px; color:var(--accent2);
+         background:#010409; border:1px solid var(--edge); border-radius:8px; padding:10px 12px; }
+  .note { margin-top:14px; color:var(--mut); font-size:12.5px; line-height:1.6; } .note code { color:var(--fg); }
+  footer { color:var(--mut); font-size:12px; margin-top:18px; border-top:1px solid var(--edge); padding-top:14px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>EngineGL33 — first WebGL2 frame <span class="wa">· WebAssembly</span></h1>
+  <p>The engine's <strong>real renderer</strong> (`EngineGL33`, WebGL2-retargeted) driven directly:
+     <code>CreateEngineGL33()</code> opens an SDL3 + WebGL2 (ES 3.0) context, loads GL, and runs
+     <code>InitGL()</code> — compiling the engine's ported <code>#version 300 es</code> shaders.
+     Each tick runs the engine's <strong>own frame pipeline</strong> —
+     <code>Clear()</code> → <code>FinishDraw()</code> → <code>NextFrame()</code> (clear the offscreen
+     target, resolve SSAA, swap) — via <code>emscripten_set_main_loop</code>.</p>
+</header>
+<main>
+  <div id="status">Loading WebAssembly module…</div>
+  <div class="stage"><canvas id="canvas" width="800" height="600" tabindex="-1"></canvas></div>
+  <div id="hud">starting…</div>
+  <div class="note">
+    This is the engine's own renderer constructing itself in the browser — not a hand-written GL scaffold.
+    If you see the canvas clearing to an animating colour and the HUD counting frames, the engine
+    successfully created a WebGL2 context and compiled its shaders through its real code path. (Full
+    scene rendering still needs the world sim + assets; this proves the renderer is alive.)
+  </div>
+  <footer>
+    Engine source: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a>
+    (GPL-3.0). Unofficial experimental web port — not an “Arma” product.
+  </footer>
+</main>
+<script>
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: t => console.log(t),
+    printErr: t => console.warn(t),
+    onRuntimeInitialized: () => {
+      var s = document.getElementById('status');
+      s.textContent = "WebAssembly module ready — constructing EngineGL33…";
+      s.style.color = "var(--accent)";
+    }
+  };
+</script>
+<script src="dist/engine_render.js"></script>
+</body>
+</html>

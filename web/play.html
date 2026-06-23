@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="icon" href="data:," />
+<title>Poseidon.wasm — Cold War Assault in your browser</title>
+<meta name="description" content="The Poseidon engine (ARMA: Cold War Assault) compiled to WebAssembly — play a real 2001 military sim in your browser, no install." />
+<style>
+  :root {
+    --bg:#0b0e13; --panel:#141a22; --edge:#283341; --fg:#e7edf3; --mut:#93a1b0;
+    --accent:#3fb950; --accent2:#58a6ff; --bar:#1f6feb;
+  }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif; }
+  body { display:flex; flex-direction:column; align-items:center; }
+  header { width:100%; max-width:1180px; padding:18px 22px 8px; }
+  h1 { margin:0; font-size:20px; letter-spacing:.2px; }
+  h1 b { color:var(--accent); font-weight:700; }
+  header p { margin:4px 0 0; color:var(--mut); font-size:13px; }
+  main { width:100%; max-width:1180px; padding:10px 16px 22px; flex:1; }
+  .stage { position:relative; width:100%; aspect-ratio:16/9; background:#000;
+    border:1px solid var(--edge); border-radius:12px; overflow:hidden;
+    box-shadow:0 10px 40px rgba(0,0,0,.45); }
+  canvas { display:block; width:100%; height:100%; background:#000; outline:none; }
+
+  /* Fullscreen toggle — bottom-right of the stage */
+  .fsbtn { position:absolute; right:10px; bottom:10px; z-index:6; width:40px; height:34px;
+    display:flex; align-items:center; justify-content:center; font-size:18px; line-height:1;
+    color:#e7edf3; background:rgba(10,13,18,.62); border:1px solid var(--edge);
+    border-radius:8px; cursor:pointer; opacity:.65; transition:opacity .15s ease; }
+  .fsbtn:hover { opacity:1; }
+  .stage:fullscreen, .stage:-webkit-full-screen {
+    width:100%; height:100%; aspect-ratio:auto; border:none; border-radius:0; }
+
+  /* Loading + start overlays */
+  .overlay { position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px; text-align:center;
+    background:radial-gradient(120% 90% at 50% 30%, #141c27 0%, #0b0e13 75%);
+    transition:opacity .5s ease; padding:24px; }
+  .overlay.hide { opacity:0; pointer-events:none; }
+  .mark { font-size:30px; font-weight:800; letter-spacing:.5px; }
+  .mark b { color:var(--accent); }
+  .sub { color:var(--mut); font-size:13.5px; max-width:520px; line-height:1.55; }
+  .barwrap { width:min(440px,80%); height:12px; background:#0a0d12; border:1px solid var(--edge);
+    border-radius:99px; overflow:hidden; }
+  #barfill { height:100%; width:0%; background:linear-gradient(90deg,#1f6feb,#3fb950);
+    transition:width .2s ease; }
+  #pct { font-variant-numeric:tabular-nums; font-size:13px; color:var(--fg); }
+  #msg { font-size:12.5px; color:var(--mut); min-height:1em; }
+
+  .startbtn { margin-top:4px; font:inherit; font-size:15px; font-weight:600; color:#fff;
+    background:linear-gradient(180deg,#2c974b,#216e3a); border:1px solid #2ea043;
+    border-radius:9px; padding:11px 26px; cursor:pointer; }
+  .startbtn:hover { filter:brightness(1.08); }
+  .hint { font-size:12px; color:var(--mut); }
+
+  footer { width:100%; max-width:1180px; padding:14px 22px 26px; color:var(--mut);
+    font-size:12px; line-height:1.6; border-top:1px solid var(--edge); }
+  footer a { color:var(--accent2); text-decoration:none; }
+  footer a:hover { text-decoration:underline; }
+  .controls { color:var(--mut); font-size:12.5px; margin:10px 2px 0; }
+  kbd { background:var(--panel); border:1px solid var(--edge); border-bottom-width:2px;
+    border-radius:5px; padding:1px 6px; font-family:Consolas,monospace; font-size:11.5px; color:var(--fg); }
+</style>
+</head>
+<body>
+<header>
+  <h1><b>Poseidon</b>.wasm <span style="color:var(--mut);font-weight:400">— Cold War Assault, in your browser</span></h1>
+  <p>A real 2001 military-sim engine, compiled from C++ to WebAssembly. No install, no plugins.</p>
+</header>
+
+<main>
+  <div class="stage">
+    <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+
+    <!-- Loading overlay -->
+    <div class="overlay" id="loader">
+      <div class="mark"><b>Poseidon</b>.wasm</div>
+      <div class="sub">Loading the game — this streams ~150&nbsp;MB of demo data into your browser the first time. It's cached after that.</div>
+      <div class="barwrap"><div id="barfill"></div></div>
+      <div id="pct">0%</div>
+      <div id="msg">Starting…</div>
+    </div>
+
+    <!-- Click-to-start overlay (also unlocks audio) -->
+    <div class="overlay hide" id="startgate" style="background:rgba(7,10,14,.55);backdrop-filter:blur(2px)">
+      <div class="mark">Ready</div>
+      <button class="startbtn" id="startbtn">▶ Play (enables sound)</button>
+      <div class="hint">Press <kbd>Esc</kbd> to free the mouse. Browsers require a click before audio can start.</div>
+    </div>
+
+    <!-- Fullscreen toggle -->
+    <button class="fsbtn" id="fsbtn" title="Fullscreen (Esc to exit)" aria-label="Toggle fullscreen">⛶</button>
+  </div>
+
+  <div class="controls">
+    <strong>Controls:</strong> mouse to look/aim · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move ·
+    click to fire · <kbd>Esc</kbd> menu / free cursor. (Standard OFP/CWA keys.)
+  </div>
+</main>
+
+<footer>
+  <strong>Poseidon.wasm</strong> — an unofficial, non-commercial WebAssembly port of Bohemia Interactive's
+  open-source <a href="https://github.com/BohemiaInteractive/CWR">CWR</a> engine, licensed
+  <a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0</a>.
+  Game data: <em>ARMA: Cold War Assault Remastered Demo</em>, © Bohemia Interactive, used under
+  <a href="https://www.bohemia.net/community/licenses/arma-public-license-share-alike">APL-SA</a>.
+  Not affiliated with or endorsed by Bohemia Interactive; “Arma” and “Operation Flashpoint” are trademarks of their respective owners.
+</footer>
+
+<script>
+  // ---------------------------------------------------------------------------
+  // Config. To host the big game-data file (gamedata.data, ~150MB) on a separate
+  // CDN / object store (Cloudflare R2, Backblaze B2, S3+CloudFront, …), set
+  // CWR_DATA_BASE to its URL prefix (with trailing slash). Leave '' to serve it
+  // from the same folder as this page (e.g. an itch.io upload).
+  window.CWR_DATA_BASE = window.CWR_DATA_BASE || '';
+  // Bump on each code redeploy to bust caches of game.js/.wasm + gamedata.js
+  // WITHOUT forcing a re-download of the cached 150MB gamedata.data.
+  window.CWR_BUILD = '14';
+
+  var loader   = document.getElementById('loader');
+  var startgate= document.getElementById('startgate');
+  var barfill  = document.getElementById('barfill');
+  var pctEl    = document.getElementById('pct');
+  var msgEl    = document.getElementById('msg');
+  var lastPct  = 0;
+  function setPct(p) { p = Math.max(lastPct, Math.min(100, p)); lastPct = p;
+    barfill.style.width = p.toFixed(0) + '%'; pctEl.textContent = p.toFixed(0) + '%'; }
+
+  // Let F5 / Ctrl+R reach the browser even when the canvas has keyboard focus.
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R'))) {
+      e.stopImmediatePropagation(); e.preventDefault(); location.reload();
+    }
+  }, true);
+
+  var started = false;
+  function showStartGate() {
+    if (started) return;
+    msgEl.textContent = 'Starting engine…';
+    setPct(100);
+    // Give the engine a moment to render its first menu frame, then reveal it.
+    setTimeout(function () {
+      loader.classList.add('hide');
+      startgate.classList.remove('hide');
+    }, 1400);
+  }
+  function dismissStartGate() {
+    started = true;
+    startgate.classList.add('hide');
+    var c = document.getElementById('canvas'); if (c) c.focus();
+  }
+  document.getElementById('startbtn').addEventListener('click', dismissStartGate);
+  // Any click on the stage also dismisses (and the click unlocks Web Audio).
+  document.querySelector('.stage').addEventListener('click', function () {
+    if (loader.classList.contains('hide')) dismissStartGate();
+  });
+
+  // Fullscreen toggle (browser Fullscreen API; Esc exits). The canvas fills the
+  // screen and the engine resizes to it — its on-web auto-fullscreen stays disabled,
+  // so this is the only thing that ever goes fullscreen, on the player's command.
+  var stage = document.querySelector('.stage');
+  function toggleFullscreen() {
+    var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!fsEl) {
+      var req = stage.requestFullscreen || stage.webkitRequestFullscreen;
+      if (req) req.call(stage);
+    } else {
+      var exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) exit.call(document);
+    }
+  }
+  document.getElementById('fsbtn').addEventListener('click', function (e) {
+    e.stopPropagation();                                   // don't double-fire the stage click
+    if (loader.classList.contains('hide')) dismissStartGate(); // this click also unlocks audio
+    toggleFullscreen();
+  });
+
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print:    function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); },
+    locateFile: function (path) {
+      if (path.endsWith('.data')) return window.CWR_DATA_BASE + path;            // big data: same-origin or CDN
+      if (path.endsWith('.wasm')) return path + '?v=' + window.CWR_BUILD;        // code: cache-busted on redeploy
+      return path;
+    },
+    // emscripten reports data download progress through setStatus, e.g.
+    // "Downloading data... (12345678/152000000)".
+    setStatus: function (text) {
+      if (!text) return;
+      var m = text.match(/\((\d+(\.\d+)?)\/(\d+)\)/);
+      if (m) {
+        var loaded = +m[1], total = +m[3];
+        if (total > 0) setPct((loaded / total) * 98);   // reserve last 2% for engine start
+        msgEl.textContent = 'Downloading game data… ' + (loaded / 1048576).toFixed(0) +
+                            ' / ' + (total / 1048576).toFixed(0) + ' MB';
+      } else if (/[Dd]ownloading/.test(text)) {
+        msgEl.textContent = text;
+      }
+    },
+    onRuntimeInitialized: function () { showStartGate(); }
+  };
+</script>
+<!-- data package loader first (small, same-origin; it resolves the big .data via
+     Module.locateFile, so only gamedata.data goes to CWR_DATA_BASE), then the engine -->
+<script>
+  (function () {
+    var v = '?v=' + window.CWR_BUILD;
+    function load(src, cb) { var s = document.createElement('script'); s.src = src; s.onload = cb; document.body.appendChild(s); }
+    load('gamedata.js' + v, function () { load('game.js' + v); });
+  })();
+</script>
+</body>
+</html>

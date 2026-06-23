@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Poseidon cooperative main loop — WebAssembly</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e; --accent:#3fb950; --accent2:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:"Segoe UI",system-ui,sans-serif; }
+  header { padding:22px 28px 14px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:20px; } h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; max-width:840px; }
+  main { max-width:880px; margin:0 auto; padding:22px 20px 50px; }
+  #status { font-size:13px; color:var(--mut); margin-bottom:12px; }
+  #status.ready { color:var(--accent); }
+  .stage { background:#000; border:1px solid var(--edge); border-radius:10px; overflow:hidden; }
+  canvas { display:block; width:100%; height:auto; aspect-ratio:4/3; background:#000; }
+  #hud { margin-top:10px; font-family:"Cascadia Code",Consolas,monospace; font-size:13px;
+         color:var(--accent2); background:#010409; border:1px solid var(--edge); border-radius:8px; padding:10px 12px; }
+  .note { margin-top:16px; color:var(--mut); font-size:12.5px; line-height:1.6; }
+  .note code { color:var(--fg); }
+  footer { color:var(--mut); font-size:12px; margin-top:18px; border-top:1px solid var(--edge); padding-top:14px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Poseidon cooperative main loop <span class="wa">· WebAssembly</span></h1>
+  <p>The engine's blocking <code>while (!m_closeRequest) { AppIdle(); HandleEvents(); }</code> loop,
+     refactored into an <code>emscripten_set_main_loop</code> callback that yields to the browser each
+     frame. Built with the engine's actual windowing lib (<strong>SDL3</strong>) and a
+     <strong>WebGL2</strong> (GLES3) context. Boots, then runs the gameplay loop.</p>
+</header>
+<main>
+  <div id="status">Loading WebAssembly module…</div>
+  <div class="stage"><canvas id="canvas" width="800" height="600" tabindex="-1"></canvas></div>
+  <div id="hud">starting…</div>
+
+  <div class="note">
+    The loop mirrors the real engine frame structure: SDL event pump → clamped <code>deltaT</code>
+    (<code>saturateMin(deltaT, 0.3)</code>) → fixed-timestep simulate (50&nbsp;Hz accumulator) → render
+    + swap. The nested startup pump (<code>while (ProgressScript) I_AM_ALIVE()</code>) becomes the
+    <code>BOOT</code> phase that transitions into <code>GAMEPLAY</code> — all inside one cooperative
+    callback, with the frame-pacing <code>Sleep()</code> calls removed (the browser paces via
+    requestAnimationFrame). This is the harness <code>GameApplication::RunMainLoop</code> plugs into;
+    the spinning triangle just proves the WebGL2 pipeline is live.
+  </div>
+
+  <footer>
+    Engine source: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a>
+    (GPL-3.0). Unofficial experimental web port — not affiliated with Bohemia Interactive, not an
+    “Arma” product.
+  </footer>
+</main>
+
+<script>
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: t => console.log(t),
+    printErr: t => console.warn(t),
+    onRuntimeInitialized: () => {
+      var s = document.getElementById('status');
+      s.textContent = "WebAssembly module ready — cooperative loop running (yields to the browser each frame).";
+      s.className = "ready";
+    }
+  };
+</script>
+<script src="dist/loop.js"></script>
+</body>
+</html>

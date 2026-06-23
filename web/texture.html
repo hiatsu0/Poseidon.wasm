@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Real OFP textures in WebGL2 — WebAssembly</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e; --accent:#3fb950; --accent2:#58a6ff; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:"Segoe UI",system-ui,sans-serif; }
+  header { padding:22px 28px 14px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:20px; } h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; max-width:860px; }
+  main { max-width:920px; margin:0 auto; padding:22px 20px 50px; }
+  #status { font-size:13px; color:var(--mut); margin-bottom:14px; }
+  #status.ready { color:var(--accent); } #status.error { color:var(--err); }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:16px; }
+  label.file { background:#21262d; border:1px solid var(--edge); border-radius:8px; padding:8px 14px; font-size:13px; cursor:pointer; font-weight:600; }
+  label.file:hover { border-color:var(--accent2); }
+  input[type=file]{ display:none; }
+  select { background:var(--panel); color:var(--fg); border:1px solid var(--edge); border-radius:8px; padding:8px 10px; font-size:13px; min-width:200px; }
+  button.demo { background:transparent; color:var(--accent2); border:1px dashed var(--edge); border-radius:8px; padding:8px 12px; font-size:12.5px; cursor:pointer; }
+  .stage { background:#000 url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10" fill="%23161b22"/><rect x="10" y="10" width="10" height="10" fill="%23161b22"/></svg>'); border:1px solid var(--edge); border-radius:10px; display:flex; justify-content:center; padding:18px; }
+  canvas { image-rendering:pixelated; background:transparent; max-width:100%; }
+  #meta { margin-top:10px; font-family:"Cascadia Code",Consolas,monospace; font-size:13px; color:var(--accent2); }
+  .note { margin-top:16px; color:var(--mut); font-size:12.5px; line-height:1.6; }
+  .note code { color:var(--fg); }
+  footer { color:var(--mut); font-size:12px; margin-top:18px; border-top:1px solid var(--edge); padding-top:14px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Real OFP textures in WebGL2 <span class="wa">· WebAssembly</span></h1>
+  <p>The engine's actual <strong>PAA/PAC texture decoder</strong> (DXT + ARGB → RGBA8888), compiled to
+     WASM, fed a real texture pulled straight from a demo <code>.pbo</code> with the engine's own bank
+     reader — then uploaded to a <strong>WebGL2</strong> texture and drawn with a GLSL ES 3.00 shader.</p>
+</header>
+<main>
+  <div id="status">Loading WebAssembly module…</div>
+
+  <div class="controls">
+    <label class="file">Choose a .pbo<input id="pboFile" type="file" accept=".pbo" /></label>
+    <select id="entrySel" disabled><option>— pick a .pbo, then a texture —</option></select>
+    <label class="file">…or a standalone .paa<input id="paaFile" type="file" accept=".paa,.pac" /></label>
+    <button class="demo" id="demoBtn">▶ Try a bundled demo texture</button>
+  </div>
+
+  <div class="stage"><canvas id="canvas" width="384" height="384"></canvas></div>
+  <div id="meta">no texture loaded</div>
+
+  <div class="note">
+    Decode runs in WebAssembly (the engine's <code>DecodePAABuffer</code>); the RGBA is uploaded to GL
+    in JS via <code>texView()</code> (a zero-copy view into wasm memory). The fragment shader is
+    <code>#version 300 es</code> — the WebGL2 shader target Phase 3 ports the engine's <code>#version
+    330</code> shaders to. The checkerboard shows through transparent texels (real alpha).
+  </div>
+
+  <footer>
+    Engine source: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a>
+    (GPL-3.0). Unofficial experimental web port — not affiliated with Bohemia Interactive, not an
+    “Arma” product. Game data (APL-SA) is not included; textures stay on your machine.
+  </footer>
+</main>
+
+<script src="dist/poseidon_texture.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  const statusEl = $("status"), metaEl = $("meta"), canvas = $("canvas");
+  let mod = null, gl = null, prog = null, tex = null, curPbo = null;
+
+  function initGL() {
+    gl = canvas.getContext("webgl2", { premultipliedAlpha:false });
+    if (!gl) { statusEl.textContent = "WebGL2 not available in this browser."; statusEl.className="error"; return false; }
+    const vs = `#version 300 es
+      layout(location=0) in vec2 aPos; layout(location=1) in vec2 aUv; out vec2 vUv;
+      void main(){ vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+    const fs = `#version 300 es
+      precision highp float; in vec2 vUv; out vec4 o; uniform sampler2D uTex;
+      void main(){ o = texture(uTex, vUv); }`;
+    const mk = (t,s)=>{const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(sh)); return sh;};
+    prog = gl.createProgram();
+    gl.attachShader(prog, mk(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, mk(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    // quad: pos.xy, uv (v flipped so the texture is upright)
+    const verts = new Float32Array([
+      -0.9,-0.9, 0,1,   0.9,-0.9, 1,1,   -0.9,0.9, 0,0,   0.9,0.9, 1,0,
+    ]);
+    const vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vbo); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0,2,gl.FLOAT,false,16,0); gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(1,2,gl.FLOAT,false,16,8); gl.enableVertexAttribArray(1);
+    tex = gl.createTexture();
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    return true;
+  }
+
+  function render(width, height, rgba) {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    // rgba is a Uint8Array view into wasm memory — copy so GL owns stable data
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(rgba));
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(prog);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function showDecoded(r, label) {
+    if (!r.ok) { metaEl.textContent = `decode failed: ${label}`; metaEl.style.color = "var(--err)"; return; }
+    metaEl.style.color = "var(--accent2)";
+    metaEl.textContent = `${label} — ${r.width}×${r.height}, ${r.bytes.toLocaleString()} bytes RGBA (decoded in WASM)`;
+    render(r.width, r.height, mod.texView());
+  }
+
+  function ensureWork(){ try { mod.FS.mkdir('/work'); } catch(e){} }
+
+  // PBO file -> list .paa/.pac entries into the dropdown
+  $("pboFile").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f || !mod) return;
+    ensureWork();
+    curPbo = '/work/' + f.name;
+    mod.FS.writeFile(curPbo, new Uint8Array(await f.arrayBuffer()));
+    const listing = mod.listPbo(curPbo);
+    const entries = [...listing.matchAll(/^\s+(\S+\.(?:paa|pac))\s/gmi)].map(m => m[1]);
+    const sel = $("entrySel"); sel.innerHTML = "";
+    if (!entries.length) { sel.innerHTML = "<option>(no .paa/.pac in this PBO)</option>"; sel.disabled = true; return; }
+    for (const name of entries) { const o = document.createElement("option"); o.textContent = name; sel.appendChild(o); }
+    sel.disabled = false;
+    showDecoded(mod.decodePaaFromPbo(curPbo, entries[0]), entries[0]);
+  });
+
+  $("entrySel").addEventListener("change", e => {
+    if (!curPbo) return;
+    showDecoded(mod.decodePaaFromPbo(curPbo, e.target.value), e.target.value);
+  });
+
+  $("paaFile").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f || !mod) return;
+    ensureWork();
+    const p = '/work/' + f.name;
+    mod.FS.writeFile(p, new Uint8Array(await f.arrayBuffer()));
+    showDecoded(mod.decodePaaFile(p), f.name);
+  });
+
+  $("demoBtn").addEventListener("click", async () => {
+    if (!mod) return;
+    try {
+      ensureWork();
+      const pbo = new Uint8Array(await (await fetch('_localdata/Misc.pbo')).arrayBuffer());
+      curPbo = '/work/Misc.pbo'; mod.FS.writeFile(curPbo, pbo);
+      const listing = mod.listPbo(curPbo);
+      const entries = [...listing.matchAll(/^\s+(\S+\.(?:paa|pac))\s/gmi)].map(m => m[1]);
+      const sel = $("entrySel"); sel.innerHTML = "";
+      for (const name of entries) { const o = document.createElement("option"); o.textContent = name; sel.appendChild(o); }
+      sel.disabled = false;
+      const pick = entries.includes('usa.paa') ? 'usa.paa' : entries[0];
+      sel.value = pick;
+      showDecoded(mod.decodePaaFromPbo(curPbo, pick), pick + '  (bundled demo)');
+    } catch (err) {
+      metaEl.textContent = "No bundled demo data under _localdata/ — pick your own .pbo above. " + err;
+      metaEl.style.color = "var(--err)";
+    }
+  });
+
+  PoseidonTexture().then(m => {
+    mod = m;
+    if (!initGL()) return;
+    statusEl.textContent = "WebAssembly module ready — engine PAA decoder + WebGL2 live.";
+    statusEl.className = "ready";
+    if (location.hash === "#autodemo") $("demoBtn").click();
+  }).catch(e => { statusEl.textContent = "Failed to load WASM module: " + e; statusEl.className = "error"; });
+</script>
+</body>
+</html>

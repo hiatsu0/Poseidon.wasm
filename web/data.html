@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Poseidon data layer — reading OFP game data in WebAssembly</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e;
+          --accent:#3fb950; --accent2:#58a6ff; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:"Segoe UI",system-ui,sans-serif; }
+  header { padding:24px 28px 16px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:20px; } h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; }
+  main { max-width:1000px; margin:0 auto; padding:22px 20px 60px; }
+  .status { font-size:13px; color:var(--mut); margin-bottom:16px; }
+  .status.ready { color:var(--accent); } .status.error { color:var(--err); }
+  .cards { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:18px; }
+  @media (max-width:760px){ .cards{ grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--edge); border-radius:10px; padding:16px; }
+  .card h2 { margin:0 0 4px; font-size:15px; }
+  .card p { margin:0 0 12px; color:var(--mut); font-size:12.5px; }
+  label.file { display:inline-block; background:#21262d; border:1px solid var(--edge); border-radius:8px;
+    padding:8px 14px; font-size:13px; cursor:pointer; font-weight:600; }
+  label.file:hover { border-color:var(--accent2); }
+  input[type=file]{ display:none; }
+  .hint { color:var(--mut); font-size:12px; margin-top:8px; word-break:break-all; }
+  #out { background:#010409; border:1px solid var(--edge); border-radius:10px; padding:14px 16px;
+    font-family:"Cascadia Code",Consolas,monospace; font-size:12.5px; white-space:pre-wrap;
+    overflow:auto; min-height:300px; max-height:60vh; }
+  .demo { margin:0 0 16px; }
+  .demo button { background:transparent; color:var(--accent2); border:1px dashed var(--edge);
+    border-radius:8px; padding:7px 12px; font-size:12.5px; cursor:pointer; }
+  footer { color:var(--mut); font-size:12px; margin-top:20px; border-top:1px solid var(--edge); padding-top:14px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Poseidon data layer <span class="wa">· WebAssembly</span></h1>
+  <p>The original <em>Operation Flashpoint / Arma: Cold War Assault</em> engine reading its own
+     game data — rapified <code>CONFIG.BIN</code> configs and <code>.pbo</code> archives — compiled
+     from C++ to WASM. Files stay on your machine (read into the in-browser filesystem).</p>
+</header>
+<main>
+  <div id="status" class="status">Loading WebAssembly module…</div>
+
+  <div class="cards">
+    <div class="card">
+      <h2>Parse a binary config</h2>
+      <p>Pick a rapified <code>CONFIG.BIN</code> (e.g. the demo's <code>BIN/CONFIG.BIN</code>).
+         The engine decodes it and re-serializes the class tree to OFP config text.</p>
+      <label class="file">Choose CONFIG.BIN<input id="cfgFile" type="file" /></label>
+      <div class="hint" id="cfgHint"></div>
+    </div>
+    <div class="card">
+      <h2>List a PBO archive</h2>
+      <p>Pick a <code>.pbo</code> (e.g. <code>DTA/Misc.pbo</code>). The engine opens the archive
+         and lists the asset files inside (<code>.paa</code>/<code>.p3d</code>/…).</p>
+      <label class="file">Choose .pbo<input id="pboFile" type="file" /></label>
+      <div class="hint" id="pboHint"></div>
+    </div>
+  </div>
+
+  <div class="demo">
+    <button id="demoBtn" title="Loads local copies under _localdata/ if present">▶ Try bundled demo files</button>
+  </div>
+
+  <div id="out">Output will appear here…</div>
+
+  <footer>
+    Engine source: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a>
+    (GPL-3.0). Unofficial experimental web port — not affiliated with Bohemia Interactive, not an
+    “Arma” product. Game data is APL-SA licensed and is not included in this repository.
+  </footer>
+</main>
+
+<script src="dist/poseidon_data.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  const statusEl = $("status"), outEl = $("out");
+  let mod = null;
+
+  function ensureWork(){ try { mod.FS.mkdir('/work'); } catch(e){} }
+  function show(t){ outEl.textContent = t; }
+
+  async function handleConfig(bytes, name){
+    ensureWork();
+    const path = '/work/' + name;
+    mod.FS.writeFile(path, bytes);
+    show(mod.parseConfigBin(path));
+  }
+  async function handlePbo(bytes, name){
+    ensureWork();
+    const path = '/work/' + name;
+    mod.FS.writeFile(path, bytes);
+    show(mod.listPbo(path));
+  }
+
+  $("cfgFile").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f || !mod) return;
+    $("cfgHint").textContent = `${f.name} — ${f.size.toLocaleString()} bytes`;
+    await handleConfig(new Uint8Array(await f.arrayBuffer()), f.name);
+  });
+  $("pboFile").addEventListener("change", async e => {
+    const f = e.target.files[0]; if (!f || !mod) return;
+    $("pboHint").textContent = `${f.name} — ${f.size.toLocaleString()} bytes`;
+    await handlePbo(new Uint8Array(await f.arrayBuffer()), f.name);
+  });
+
+  // Optional: fetch local demo copies placed under _localdata/ (gitignored).
+  $("demoBtn").addEventListener("click", async () => {
+    if (!mod) return;
+    try {
+      show("Fetching bundled demo files…");
+      const cfg = new Uint8Array(await (await fetch('_localdata/CONFIG.BIN')).arrayBuffer());
+      await handleConfig(cfg, 'CONFIG.BIN');
+      const pboText = outEl.textContent;
+      const pbo = new Uint8Array(await (await fetch('_localdata/Misc.pbo')).arrayBuffer());
+      ensureWork(); mod.FS.writeFile('/work/Misc.pbo', pbo);
+      show(pboText + "\n\n===================\n\n" + mod.listPbo('/work/Misc.pbo'));
+    } catch (err) {
+      show("No bundled demo files found under _localdata/ (they are not shipped — pick your own files above).\n\n" + err);
+    }
+  });
+
+  PoseidonData().then(m => {
+    mod = m;
+    statusEl.textContent = "WebAssembly module ready — engine data layer live.";
+    statusEl.className = "status ready";
+    if (location.hash === "#autodemo") $("demoBtn").click();
+  }).catch(e => {
+    statusEl.textContent = "Failed to load WASM module: " + e;
+    statusEl.className = "status error";
+  });
+</script>
+</body>
+</html>

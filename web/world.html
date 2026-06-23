@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The populated OFP island in WebGL2 — WebAssembly</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --edge:#30363d; --fg:#e6edf3; --mut:#8b949e; --accent:#3fb950; --accent2:#58a6ff; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font-family:"Segoe UI",system-ui,sans-serif; }
+  header { padding:22px 28px 14px; border-bottom:1px solid var(--edge); }
+  h1 { margin:0 0 4px; font-size:20px; } h1 .wa { color:var(--accent); }
+  header p { margin:0; color:var(--mut); font-size:13px; max-width:880px; }
+  main { max-width:960px; margin:0 auto; padding:22px 20px 50px; }
+  #status { font-size:13px; color:var(--mut); margin-bottom:14px; }
+  #status.ready { color:var(--accent); } #status.error { color:var(--err); }
+  .controls { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:14px; }
+  button.demo { background:var(--accent); color:#04130a; border:1px solid var(--accent); border-radius:8px; padding:8px 14px; font-size:13px; cursor:pointer; font-weight:700; }
+  .stage { background:linear-gradient(#0a1626,#05080d); border:1px solid var(--edge); border-radius:10px; overflow:hidden; }
+  canvas { display:block; width:100%; height:auto; aspect-ratio:16/10; cursor:grab; } canvas:active{cursor:grabbing;}
+  #meta { margin-top:10px; font-family:"Cascadia Code",Consolas,monospace; font-size:13px; color:var(--accent2); }
+  .note { margin-top:16px; color:var(--mut); font-size:12.5px; line-height:1.6; } .note code { color:var(--fg); }
+  footer { color:var(--mut); font-size:12px; margin-top:18px; border-top:1px solid var(--edge); padding-top:14px; }
+  a { color:var(--accent2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>The populated OFP island <span class="wa">· WebAssembly</span></h1>
+  <p>Everything together: the engine's WRP reader gives the island heightmap <em>and</em> 103k object
+     placements; the ODOL P3D loader + PAA decoder give each object's mesh + texture — all in WASM.
+     JS instances the models on the terrain in WebGL2. Drag to orbit.</p>
+</header>
+<main>
+  <div id="status">Loading WebAssembly module…</div>
+  <div class="controls">
+    <button class="demo" id="demoBtn">▶ Build the demo island (fetches ~80 MB of demo data)</button>
+  </div>
+  <div class="stage"><canvas id="canvas" width="1000" height="625"></canvas></div>
+  <div id="meta">no world loaded</div>
+
+  <div class="note">
+    The WRP gives each object a class name (a <code>.p3d</code> path) and a transform matrix; JS groups
+    the placements by class, loads each model's lowest visual LOD + texture from the demo PBOs, and draws
+    one <code>drawElementsInstanced</code> call per class with a per-instance matrix attribute (alpha-cutout
+    foliage). Terrain is shaded by elevation + slope with a sea plane. To stay fast in the browser, only
+    the most common object classes are loaded (the rest are read but not drawn).
+  </div>
+
+  <footer>
+    Engine source: Bohemia Interactive <a href="https://github.com/BohemiaInteractive/CWR">CWR</a>
+    (GPL-3.0). Unofficial experimental web port — not affiliated with Bohemia Interactive, not an
+    “Arma” product. Game data (APL-SA) is not included.
+  </footer>
+</main>
+
+<script src="dist/poseidon_world.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const statusEl = $("status"), metaEl = $("meta"), canvas = $("canvas");
+let mod=null, gl=null, terrProg=null, objProg=null, waterProg=null, tu={}, ou={}, wu={};
+let terr=null, water=null, objBatches=[], hasWorld=false;
+let grid={x:0,z:0}, ext=1, maxH=1, cx=0, cz=0;
+let yaw=0.7, pitch=0.45, zoom=1.0, panX=0, panZ=0, dragging=false, lastX=0, lastY=0, autoRotate=true;
+const CELL=50.0, MODEL_PBO='/work/Data3D.pbo', TEX_PBOS=['/work/Data.pbo','/work/Data3D.pbo'];
+const MAX_CLASSES=60;     // load this many top object classes
+let texCache=new Map();
+
+const M={
+  mul:(a,b)=>{const o=new Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s;}return o;},
+  persp:(fv,as,n,f)=>{const t=1/Math.tan(fv/2);return [t/as,0,0,0,0,t,0,0,0,0,(f+n)/(n-f),-1,0,0,(2*f*n)/(n-f),0];},
+  translate:(x,y,z)=>[1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1],
+  rotY:a=>{const c=Math.cos(a),s=Math.sin(a);return [c,0,-s,0,0,1,0,0,s,0,c,0,0,0,0,1];},
+  rotX:a=>{const c=Math.cos(a),s=Math.sin(a);return [1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1];},
+};
+const mk=(t,s)=>{const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh));return sh;};
+const link=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,mk(gl.VERTEX_SHADER,v));gl.attachShader(p,mk(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);return p;};
+
+function initGL(){
+  gl=canvas.getContext("webgl2",{antialias:true});
+  if(!gl){statusEl.textContent="WebGL2 not available.";statusEl.className="error";return false;}
+  // terrain
+  terrProg=link(`#version 300 es
+    layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; uniform mat4 uVP; out vec3 vNrm; out float vH;
+    void main(){ vNrm=aNrm; vH=aPos.y; gl_Position=uVP*vec4(aPos,1.0); }`,
+   `#version 300 es
+    precision highp float; in vec3 vNrm; in float vH; out vec4 o; uniform vec3 uLight;
+    vec3 ramp(float h, float s){ vec3 sea=vec3(0.10,0.22,0.30),sand=vec3(0.76,0.70,0.50),grass=vec3(0.26,0.40,0.19),forest=vec3(0.15,0.27,0.13),rock=vec3(0.40,0.36,0.32),snow=vec3(0.92,0.93,0.96),c;
+      if(h<0.5)c=mix(sea,sand,smoothstep(-6.0,0.5,h)); else if(h<4.0)c=mix(sand,grass,smoothstep(0.5,4.0,h));
+      else if(h<70.0)c=mix(grass,forest,smoothstep(4.0,70.0,h)); else if(h<180.0)c=mix(forest,rock,smoothstep(70.0,180.0,h)); else c=mix(rock,snow,smoothstep(180.0,360.0,h));
+      return mix(rock,c,smoothstep(0.45,0.75,s)); }
+    void main(){ vec3 N=normalize(vNrm); float d=max(dot(N,normalize(uLight)),0.0); o=vec4(ramp(vH,N.y)*(0.34+0.74*d),1.0); }`);
+  tu.vp=gl.getUniformLocation(terrProg,"uVP"); tu.light=gl.getUniformLocation(terrProg,"uLight");
+  // objects (instanced, alpha-cutout)
+  objProg=link(`#version 300 es
+    layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
+    layout(location=3) in vec4 iA; layout(location=4) in vec4 iB; layout(location=5) in vec4 iC; layout(location=6) in vec4 iD;
+    uniform mat4 uVP; out vec3 vNrm; out vec2 vUv;
+    void main(){ mat4 m=mat4(iA,iB,iC,iD); vNrm=mat3(m)*aNrm; vUv=aUv; gl_Position=uVP*m*vec4(aPos,1.0); }`,
+   `#version 300 es
+    precision highp float; in vec3 vNrm; in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec3 uLight; uniform bool uHasTex;
+    void main(){ vec4 t = uHasTex ? texture(uTex,vUv) : vec4(0.30,0.42,0.20,1.0); if(t.a<0.5) discard;
+      float d=abs(dot(normalize(vNrm),normalize(uLight))); o=vec4(t.rgb*(0.45+0.65*d),1.0); }`);
+  ou.vp=gl.getUniformLocation(objProg,"uVP"); ou.light=gl.getUniformLocation(objProg,"uLight"); ou.tex=gl.getUniformLocation(objProg,"uTex"); ou.hasTex=gl.getUniformLocation(objProg,"uHasTex");
+  // water
+  waterProg=link(`#version 300 es
+    layout(location=0) in vec3 aPos; uniform mat4 uVP; void main(){ gl_Position=uVP*vec4(aPos,1.0); }`,
+   `#version 300 es
+    precision highp float; out vec4 o; void main(){ o=vec4(0.12,0.28,0.40,0.6); }`);
+  wu.vp=gl.getUniformLocation(waterProg,"uVP");
+  gl.enable(gl.DEPTH_TEST);
+  requestAnimationFrame(frame);
+  return true;
+}
+
+function buildTerrain(info){
+  const h=new Float32Array(mod.heightView()); const X=info.gridX, Z=info.gridZ;
+  grid={x:X,z:Z}; ext=Math.max(X,Z)*CELL; maxH=info.maxHeight; cx=(X-1)*CELL*0.5; cz=(Z-1)*CELL*0.5;
+  const pos=new Float32Array(X*Z*3), nrm=new Float32Array(X*Z*3); const H=(x,z)=>h[z*X+x];
+  for(let z=0;z<Z;z++)for(let x=0;x<X;x++){const i=z*X+x; pos[i*3]=x*CELL;pos[i*3+1]=H(x,z);pos[i*3+2]=z*CELL;
+    const nx=H(Math.max(x-1,0),z)-H(Math.min(x+1,X-1),z), nz=H(x,Math.max(z-1,0))-H(x,Math.min(z+1,Z-1)), ny=2*CELL, l=Math.hypot(nx,ny,nz)||1;
+    nrm[i*3]=nx/l;nrm[i*3+1]=ny/l;nrm[i*3+2]=nz/l;}
+  const idx=new Uint32Array((X-1)*(Z-1)*6); let o=0;
+  for(let z=0;z<Z-1;z++)for(let x=0;x<X-1;x++){const a=z*X+x,b=a+1,c=a+X,d=c+1; idx[o++]=a;idx[o++]=c;idx[o++]=b;idx[o++]=b;idx[o++]=c;idx[o++]=d;}
+  const vp=gl.createBuffer(),vn=gl.createBuffer(),ib=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,vp);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,vn);gl.bufferData(gl.ARRAY_BUFFER,nrm,gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
+  terr={vp,vn,ib,count:idx.length};
+  const w=(X-1)*CELL,dp=(Z-1)*CELL,wb=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,wb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,0,w,0,0,0,0,dp,w,0,dp]),gl.STATIC_DRAW);
+  water={vb:wb};
+}
+
+function textureFor(matPath){
+  if(!matPath) return {tex:null};
+  if(texCache.has(matPath)) return texCache.get(matPath);
+  let r=null; for(const pbo of TEX_PBOS){ const d=mod.decodeTextureFromPbo(pbo,matPath); if(d.ok){r=d;break;} }
+  let tex=null;
+  if(r&&r.ok){ const rgba=new Uint8Array(mod.texRgbaView());
+    tex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,tex);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,r.width,r.height,0,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT); gl.generateMipmap(gl.TEXTURE_2D); }
+  const e={tex}; texCache.set(matPath,e); return e;
+}
+
+// Build a VAO-less instanced batch for one object class.
+function buildObjectClass(classPath, instMatrices){
+  const r=mod.loadP3DFromPbo(MODEL_PBO, classPath); if(!r.ok) return null;
+  // lowest visual LOD with geometry (fewest tris, res<1000)
+  let best=-1,bestTris=1e9;
+  for(let l=0;l<r.lodCount;l++){const m=mod.selectLod(l); if(m.ok&&m.vertexCount>0&&m.resolution>=0&&m.resolution<1000&&m.triCount<bestTris){bestTris=m.triCount;best=l;}}
+  if(best<0) return null;
+  const m=mod.selectLod(best);
+  const pos=new Float32Array(mod.posView()), nrm=new Float32Array(mod.nrmView()), idx=new Uint32Array(mod.idxView());
+  const uvSrc=mod.uvView(), uv=new Float32Array(uvSrc.length); for(let i=0;i<uv.length;i+=2){uv[i]=uvSrc[i];uv[i+1]=1.0-uvSrc[i+1];}
+  // single texture for the class (first material's)
+  const tex=textureFor((m.materials&&m.materials[0])||"").tex;
+  const vp=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vp);gl.bufferData(gl.ARRAY_BUFFER,pos,gl.STATIC_DRAW);
+  const vn=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vn);gl.bufferData(gl.ARRAY_BUFFER,nrm,gl.STATIC_DRAW);
+  const vu=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vu);gl.bufferData(gl.ARRAY_BUFFER,uv,gl.STATIC_DRAW);
+  const ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
+  const vi=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vi);gl.bufferData(gl.ARRAY_BUFFER,instMatrices,gl.STATIC_DRAW);
+  return {vp,vn,vu,ib,vi,count:idx.length,instances:instMatrices.length/16,tex};
+}
+
+async function buildWorld(){
+  const info=mod.loadWrp('/work/demo.wrp');
+  if(!info.ok){ metaEl.textContent='WRP load failed'; metaEl.style.color='var(--err)'; return; }
+  buildTerrain(info);
+  // group object instances by class. Copy these views to plain JS arrays NOW:
+  // model/texture loads below grow WASM memory, which detaches any live view.
+  const idxView=new Int32Array(mod.objNameIdxView()), mats=new Float32Array(mod.objMatrixView()), classes=mod.objectClasses();
+  const perClass=new Map();
+  for(let i=0;i<idxView.length;i++){ const c=idxView[i]; let a=perClass.get(c); if(!a){a=[];perClass.set(c,a);} a.push(i); }
+  const order=[...perClass.entries()].sort((a,b)=>b[1].length-a[1].length).slice(0,MAX_CLASSES);
+  objBatches=[]; let placed=0, drawnClasses=0;
+  for(const [c,list] of order){
+    const inst=new Float32Array(list.length*16);
+    for(let k=0;k<list.length;k++) inst.set(mats.subarray(list[k]*16,list[k]*16+16), k*16);
+    const batch=buildObjectClass(classes[c], inst);
+    if(batch){ objBatches.push(batch); placed+=batch.instances; drawnClasses++; }
+    statusEl.textContent=`loading object models… ${drawnClasses}/${order.length} classes`;
+    await new Promise(r=>setTimeout(r,0)); // yield so the page stays responsive
+  }
+  hasWorld=true;
+  metaEl.style.color='var(--accent2)';
+  metaEl.textContent=`${info.format} island — ${info.gridX}×${info.gridZ} terrain, ${info.objectCount.toLocaleString()} objects / ${info.objectClassCount} classes; `+
+    `placed ${placed.toLocaleString()} objects across ${drawnClasses} classes (all read + rendered in WASM/WebGL2)`;
+  statusEl.textContent="WebAssembly module ready — engine WRP+P3D+PAA live."; statusEl.className="ready";
+}
+
+function bindInstanced(b){
+  gl.bindBuffer(gl.ARRAY_BUFFER,b.vp); gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0); gl.enableVertexAttribArray(0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,b.vn); gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,0); gl.enableVertexAttribArray(1);
+  gl.bindBuffer(gl.ARRAY_BUFFER,b.vu); gl.vertexAttribPointer(2,2,gl.FLOAT,false,0,0); gl.enableVertexAttribArray(2);
+  gl.bindBuffer(gl.ARRAY_BUFFER,b.vi);
+  for(let j=0;j<4;j++){ gl.enableVertexAttribArray(3+j); gl.vertexAttribPointer(3+j,4,gl.FLOAT,false,64,j*16); gl.vertexAttribDivisor(3+j,1); }
+}
+
+function frame(){
+  requestAnimationFrame(frame);
+  if(!hasWorld){ gl.clearColor(0.05,0.11,0.18,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT); return; }
+  if(autoRotate && !dragging) yaw+=0.0022;
+  const asp=canvas.width/canvas.height, proj=M.persp(45*Math.PI/180,asp,ext*0.0015,ext*6), dist=ext*zoom;
+  let view=M.mul(M.translate(0,0,-dist), M.mul(M.rotX(pitch), M.rotY(yaw)));
+  view=M.mul(view, M.translate(-(cx+panX),-maxH*0.25,-(cz+panZ)));
+  const vp=new Float32Array(M.mul(proj,view));
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clearColor(0.06,0.12,0.19,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  // terrain
+  gl.useProgram(terrProg); gl.uniformMatrix4fv(tu.vp,false,vp); gl.uniform3f(tu.light,0.5,0.8,0.35);
+  for(let j=2;j<=6;j++) gl.disableVertexAttribArray(j);
+  gl.bindBuffer(gl.ARRAY_BUFFER,terr.vp); gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0); gl.enableVertexAttribArray(0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,terr.vn); gl.vertexAttribPointer(1,3,gl.FLOAT,false,0,0); gl.enableVertexAttribArray(1);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,terr.ib); gl.drawElements(gl.TRIANGLES,terr.count,gl.UNSIGNED_INT,0);
+  // objects (instanced)
+  gl.useProgram(objProg); gl.uniformMatrix4fv(ou.vp,false,vp); gl.uniform3f(ou.light,0.5,0.8,0.35); gl.uniform1i(ou.tex,0); gl.activeTexture(gl.TEXTURE0);
+  for(const b of objBatches){
+    bindInstanced(b);
+    gl.uniform1i(ou.hasTex,b.tex?1:0); if(b.tex) gl.bindTexture(gl.TEXTURE_2D,b.tex);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b.ib);
+    gl.drawElementsInstanced(gl.TRIANGLES,b.count,gl.UNSIGNED_INT,0,b.instances);
+  }
+  for(let j=3;j<=6;j++){ gl.vertexAttribDivisor(j,0); gl.disableVertexAttribArray(j); }
+  // sea
+  gl.useProgram(waterProg); gl.uniformMatrix4fv(wu.vp,false,vp);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  gl.disableVertexAttribArray(1); gl.bindBuffer(gl.ARRAY_BUFFER,water.vb); gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0); gl.enableVertexAttribArray(0);
+  gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+  gl.depthMask(true); gl.disable(gl.BLEND);
+}
+
+$("demoBtn").addEventListener("click", async ()=>{
+  if(!mod) return;
+  try{
+    try{mod.FS.mkdir('/work');}catch(e){}
+    const fetchTo=async (url,path,label)=>{ statusEl.textContent='fetching '+label+'…'; const b=new Uint8Array(await (await fetch(url)).arrayBuffer()); mod.FS.writeFile(path,b); };
+    await fetchTo('_localdata/demo.wrp','/work/demo.wrp','demo.wrp (6 MB)');
+    await fetchTo('_localdata/Data3D.pbo','/work/Data3D.pbo','Data3D.pbo (20 MB, models)');
+    await fetchTo('_localdata/Data.pbo','/work/Data.pbo','Data.pbo (60 MB, textures)');
+    await buildWorld();
+  }catch(err){ statusEl.textContent='Failed: '+err; statusEl.className='error'; }
+});
+
+canvas.addEventListener("mousedown",e=>{dragging=true;autoRotate=false;lastX=e.clientX;lastY=e.clientY;});
+window.addEventListener("mouseup",()=>dragging=false);
+window.addEventListener("mousemove",e=>{ if(!dragging)return; yaw+=(e.clientX-lastX)*0.008; pitch+=(e.clientY-lastY)*0.008; pitch=Math.max(0.08,Math.min(1.4,pitch)); lastX=e.clientX;lastY=e.clientY; });
+
+PoseidonWorld().then(m=>{
+  mod=m; if(!initGL())return;
+  statusEl.textContent="WebAssembly module ready — click to build the island."; statusEl.className="ready";
+  if(location.hash==="#autodemo") $("demoBtn").click();
+}).catch(e=>{statusEl.textContent="Failed to load WASM module: "+e;statusEl.className="error";});
+</script>
+</body>
+</html>

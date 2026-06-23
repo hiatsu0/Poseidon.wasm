@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>EngineGL33 shaders → WebGL2</title>
+<style>
+  body { background:#0d1117; color:#e6edf3; font-family:"Cascadia Code",Consolas,monospace; padding:20px; font-size:13px; }
+  h1 { font-size:16px; font-family:"Segoe UI",sans-serif; }
+  .ok { color:#3fb950; } .bad { color:#f85149; } .mut { color:#8b949e; }
+  pre { white-space:pre-wrap; background:#010409; border:1px solid #30363d; border-radius:8px; padding:10px; }
+  canvas { display:none; }
+</style>
+</head>
+<body>
+<h1>Porting the engine's real GL33 shaders to WebGL2 (GLSL ES 3.00)</h1>
+<p class="mut">Compiles each of EngineGL33's 9 shaders (ported from <code>#version 330 core</code> →
+<code>#version 300 es</code>) in a real WebGL2 context, then links the engine's vertex/fragment pairs.</p>
+<canvas id="c" width="64" height="64"></canvas>
+<pre id="out">running…</pre>
+<script src="_localdata/ported_shaders.js"></script>
+<script>
+const out = document.getElementById('out');
+const gl = document.getElementById('c').getContext('webgl2');
+let log = '';
+function line(s, cls){ log += (cls?`<span class="${cls}">${s}</span>`:s) + '\n'; out.innerHTML = log; }
+
+const S = window.PORTED_SHADERS || {};
+const compiled = {}; let pass=0, fail=0;
+
+line('WebGL2 context: ' + (gl ? gl.getParameter(gl.VERSION) : 'NOT AVAILABLE'), gl?'ok':'bad');
+line('');
+line('=== compile each shader ===');
+for (const [name, sh] of Object.entries(S)) {
+  const type = sh.kind === 'vert' ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER;
+  const o = gl.createShader(type);
+  gl.shaderSource(o, sh.src); gl.compileShader(o);
+  const ok = gl.getShaderParameter(o, gl.COMPILE_STATUS);
+  if (ok) { compiled[name] = o; pass++; line(`  PASS  ${name} (${sh.kind})`, 'ok'); }
+  else { fail++; line(`  FAIL  ${name} (${sh.kind})`, 'bad'); line('        ' + gl.getShaderInfoLog(o).trim().split('\n').join('\n        '), 'bad'); }
+}
+line('');
+line(`compiled ${pass}/${pass+fail} shaders`, fail?'bad':'ok');
+
+// link the engine's vertex/fragment pairings (varyings must match)
+line('');
+line('=== link vertex+fragment programs ===');
+const verts = Object.keys(S).filter(n => S[n].kind==='vert');
+const frags = Object.keys(S).filter(n => S[n].kind==='frag');
+let linkOk=0, linkTot=0;
+for (const v of verts) for (const f of frags) {
+  if (!compiled[v] || !compiled[f]) continue;
+  linkTot++;
+  const p = gl.createProgram(); gl.attachShader(p, compiled[v]); gl.attachShader(p, compiled[f]); gl.linkProgram(p);
+  const ok = gl.getProgramParameter(p, gl.LINK_STATUS);
+  if (ok) { linkOk++; line(`  LINK  ${v} + ${f}`, 'ok'); }
+  // (mismatched varyings legitimately fail to link; we only report successes)
+}
+line('');
+line(`linked ${linkOk} valid programs from ${verts.length}×${frags.length} combinations`, 'ok');
+line('');
+line(window.SHADER_RESULT = `RESULT compiled=${pass}/${pass+fail} linked=${linkOk}`, fail?'bad':'ok');
+window.SHADER_DONE = true;
+</script>
+</body>
+</html>
