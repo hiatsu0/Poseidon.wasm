@@ -36,6 +36,33 @@ native build is unaffected. The notable web-only pieces:
 - Real OpenAL audio via emscripten's Web Audio backend (context at 44.1 kHz to match
   the music; EFX/Doppler disabled to suit Web Audio)
 
+## What's modified vs. new — the native build is untouched
+
+The port is deliberately surgical: a build/runtime layer under [`web/`](web/) plus a
+handful of small edits to existing engine files. **Every engine edit is wrapped in
+`#ifdef __EMSCRIPTEN__`, so a native (desktop) build is byte-for-byte unaffected** —
+those lines only compile in for the WebAssembly target.
+
+**New files — all under [`web/`](web/):** the entry point (`web/src/game_main_web.cpp`),
+web link/runtime stubs (`game_stubs_web.cpp`, `renderdoc_stub_web.cpp`,
+`engine_stubs.cpp`, `pocritical_web.cpp`, …), vendored headers the build needs
+(`web/thirdparty/`, including a minimal `AL/efx.h`), the build/deploy scripts, and the
+public page (`web/play.html`).
+
+**Modified existing files (~16, every change `#ifdef __EMSCRIPTEN__`-guarded):**
+
+| Area | Files | What changed |
+|---|---|---|
+| Renderer | `engine/PoseidonGL33/EngineGL33*.cpp`, `GL33BindCache.cpp`, `GLVertexAttribLayouts.hpp`, `TextureGL33_*.cpp` | GLSL ES 3.00 retarget; windowed mode; BGRA→RGBA vertex colours; packed-pixel conversion; drop a synchronous WebGL2 readback on the hot bind path; skip redundant per-draw UBO uploads |
+| Audio | `engine/PoseidonOpenAL/SoundSystemOAL.{cpp,hpp}`, `OpenALRuntime.hpp`, `WaveStreamingBuffers.hpp` | static-bind OpenAL loader (no `dlopen`); 44.1 kHz Web Audio context; Doppler/EFX disabled; inline (thread-free) OGG streaming; NaN-sanitised AudioParams |
+| Engine core | `engine/Poseidon/Graphics/Core/GLBufferMap.hpp` | CPU-staging shim — WebGL2 has no buffer mapping |
+| GL loader | `thirdparty/glad/src/gl.c` | promote the detected GL version so WebGL2 loads all ES-3.0 entrypoints |
+| App | `apps/cwr/Game/GameApplication.cpp` | `emscripten_set_main_loop` conversion of the blocking main loop; web audio-backend selection |
+
+To see exactly what changed, diff against upstream
+[BohemiaInteractive/CWR](https://github.com/BohemiaInteractive/CWR) (see
+[`README.upstream.md`](README.upstream.md)), or grep the tree for `__EMSCRIPTEN__`.
+
 ## Getting the game data (required to run)
 
 The engine needs game data, which is **not in this repository** and is **not** GPL —
