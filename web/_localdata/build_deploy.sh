@@ -15,7 +15,11 @@ DATA=web/_localdata
 rm -rf "$OUT"; mkdir -p "$OUT"
 
 # 1) Public page -> index.html
-cp web/play.html "$OUT/index.html"
+#    Default is embed.html: a full-window page (canvas fills the whole browser
+#    window/iframe, no header/footer) — ideal for itch.io, where the project page
+#    already shows the title + description. Set PAGE=play.html for the standalone,
+#    framed page (header/footer/controls) instead.
+cp "web/${PAGE:-embed.html}" "$OUT/index.html"
 
 # 2) Engine
 cp "$DIST/game.js"   "$OUT/game.js"

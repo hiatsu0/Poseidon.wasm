@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="icon" href="data:," />
+<title>Poseidon.wasm</title>
+<style>
+  :root { --fg:#e7edf3; --mut:#93a1b0; --edge:#283341; --accent:#3fb950; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#000;
+    font-family:"Segoe UI",system-ui,-apple-system,sans-serif; color:var(--fg); }
+  #stage { position:fixed; inset:0; background:#000; }
+  canvas { display:block; width:100%; height:100%; background:#000; outline:none; }
+
+  .overlay { position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px; text-align:center; padding:24px;
+    background:radial-gradient(120% 90% at 50% 30%, #141c27 0%, #07090d 78%);
+    transition:opacity .5s ease; }
+  .overlay.hide { opacity:0; pointer-events:none; }
+  .mark { font-size:clamp(22px,4vw,34px); font-weight:800; letter-spacing:.5px; }
+  .mark b { color:var(--accent); }
+  .sub { color:var(--mut); font-size:13px; max-width:440px; line-height:1.5; }
+  .barwrap { width:min(420px,72vw); height:12px; background:#0a0d12; border:1px solid var(--edge);
+    border-radius:99px; overflow:hidden; }
+  #barfill { height:100%; width:0%; background:linear-gradient(90deg,#1f6feb,#3fb950); transition:width .2s ease; }
+  #pct { font-variant-numeric:tabular-nums; font-size:13px; }
+  #msg { font-size:12.5px; color:var(--mut); min-height:1em; }
+  .startbtn { margin-top:2px; font:inherit; font-size:16px; font-weight:600; color:#fff;
+    background:linear-gradient(180deg,#2c974b,#216e3a); border:1px solid #2ea043; border-radius:9px;
+    padding:12px 30px; cursor:pointer; } .startbtn:hover { filter:brightness(1.08); }
+  .hint { font-size:12px; color:var(--mut); }
+  kbd { background:#141a22; border:1px solid var(--edge); border-bottom-width:2px; border-radius:5px;
+    padding:1px 6px; font-family:Consolas,monospace; font-size:11px; }
+
+  /* Tiny always-visible credit (GPL/APL-SA attribution); unobtrusive */
+  .credit { position:absolute; left:8px; bottom:7px; z-index:5; font-size:10.5px; color:#5b6b7a;
+    background:rgba(7,10,14,.4); padding:2px 7px; border-radius:6px; transition:opacity .5s ease; }
+  .credit.hide { opacity:0; pointer-events:none; }
+  .credit a { color:#6f8296; text-decoration:none; }
+  .fsbtn { position:absolute; right:10px; bottom:9px; z-index:6; width:40px; height:34px; display:flex;
+    align-items:center; justify-content:center; font-size:18px; color:var(--fg);
+    background:rgba(10,13,18,.55); border:1px solid var(--edge); border-radius:8px; cursor:pointer;
+    opacity:.55; transition:opacity .15s; } .fsbtn:hover { opacity:1; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+
+  <div class="overlay" id="loader">
+    <div class="mark"><b>Poseidon</b>.wasm</div>
+    <div class="sub">Cold War Assault, compiled to WebAssembly. First load streams ~150&nbsp;MB of game data (cached after).</div>
+    <div class="barwrap"><div id="barfill"></div></div>
+    <div id="pct">0%</div>
+    <div id="msg">Starting…</div>
+  </div>
+
+  <div class="overlay hide" id="startgate" style="background:rgba(7,10,14,.5);backdrop-filter:blur(2px)">
+    <div class="mark">Ready</div>
+    <button class="startbtn" id="startbtn">▶ Play</button>
+    <div class="hint">Mouse to look · <kbd>WASD</kbd> move · <kbd>Esc</kbd> menu / free cursor. Click enables sound.</div>
+  </div>
+
+  <button class="fsbtn" id="fsbtn" title="Fullscreen (Esc to exit)" aria-label="Toggle fullscreen">⛶</button>
+  <div class="credit" id="credit">Unofficial WASM port · engine <a href="https://github.com/BohemiaInteractive/CWR">CWR</a> GPL-3.0 · data © Bohemia Interactive (APL-SA)</div>
+</div>
+
+<script>
+  window.CWR_DATA_BASE = window.CWR_DATA_BASE || '';
+  window.CWR_BUILD = '14';
+
+  var loader = document.getElementById('loader'), startgate = document.getElementById('startgate');
+  var barfill = document.getElementById('barfill'), pctEl = document.getElementById('pct'), msgEl = document.getElementById('msg');
+  var stage = document.getElementById('stage');
+  var lastPct = 0;
+  function setPct(p) { p = Math.max(lastPct, Math.min(100, p)); lastPct = p;
+    barfill.style.width = p.toFixed(0) + '%'; pctEl.textContent = p.toFixed(0) + '%'; }
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R'))) {
+      e.stopImmediatePropagation(); e.preventDefault(); location.reload();
+    }
+  }, true);
+
+  var started = false;
+  function showStartGate() {
+    if (started) return;
+    msgEl.textContent = 'Starting engine…'; setPct(100);
+    setTimeout(function () { loader.classList.add('hide'); startgate.classList.remove('hide'); }, 1400);
+  }
+  function dismissStartGate() { started = true; startgate.classList.add('hide');
+    document.getElementById('credit').classList.add('hide');
+    var c = document.getElementById('canvas'); if (c) c.focus(); }
+  document.getElementById('startbtn').addEventListener('click', dismissStartGate);
+  stage.addEventListener('click', function () { if (loader.classList.contains('hide')) dismissStartGate(); });
+
+  function toggleFullscreen() {
+    var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!fsEl) { var r = stage.requestFullscreen || stage.webkitRequestFullscreen; if (r) r.call(stage); }
+    else { var x = document.exitFullscreen || document.webkitExitFullscreen; if (x) x.call(document); }
+  }
+  document.getElementById('fsbtn').addEventListener('click', function (e) {
+    e.stopPropagation(); if (loader.classList.contains('hide')) dismissStartGate(); toggleFullscreen();
+  });
+
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: function (t) { console.log(t); }, printErr: function (t) { console.warn(t); },
+    locateFile: function (path) {
+      if (path.endsWith('.data')) return window.CWR_DATA_BASE + path;
+      if (path.endsWith('.wasm')) return path + '?v=' + window.CWR_BUILD;
+      return path;
+    },
+    setStatus: function (text) {
+      if (!text) return;
+      var m = text.match(/\((\d+(\.\d+)?)\/(\d+)\)/);
+      if (m) { var l = +m[1], t = +m[3]; if (t > 0) setPct((l / t) * 98);
+        msgEl.textContent = 'Downloading game data… ' + (l / 1048576).toFixed(0) + ' / ' + (t / 1048576).toFixed(0) + ' MB'; }
+      else if (/[Dd]ownloading/.test(text)) { msgEl.textContent = text; }
+    },
+    onRuntimeInitialized: function () { showStartGate(); }
+  };
+</script>
+<script>
+  (function () {
+    var v = '?v=' + window.CWR_BUILD;
+    function load(src, cb) { var s = document.createElement('script'); s.src = src; s.onload = cb; document.body.appendChild(s); }
+    load('gamedata.js' + v, function () { load('game.js' + v); });
+  })();
+</script>
+</body>
+</html>
