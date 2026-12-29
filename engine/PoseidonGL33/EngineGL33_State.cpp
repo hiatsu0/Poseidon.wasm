@@ -14,14 +14,9 @@
 
 void EngineGL33::CreateSamplerStates()
 {
-#ifdef __EMSCRIPTEN__
-    // glGenSamplers stalls under *headless* swiftshader WebGL2 (a software-GL quirk;
-    // sampler objects are core in WebGL2). Skip sampler objects on the web for now —
-    // textures still carry their own filter params from TextureGL33_Init. Revisit for
-    // real-GPU hardware once full-scene rendering is wired (samplers improve quality,
-    // are not required to render).
-    return;
-#endif
+    // WebGL2 supports sampler objects. Texture upload defaults use GL_REPEAT;
+    // skipping these states makes the HUD's clamped corner texture tile across
+    // each panel instead of extending its edge pixels into a smooth background.
     glGenSamplers(8, _samplerObjects);
     // Sampler objects override the per-texture filter state, so they must match
     // the trilinear + anisotropic setup from TextureGL33_Init — mip-nearest with
@@ -31,9 +26,7 @@ void EngineGL33::CreateSamplerStates()
 #ifndef __EMSCRIPTEN__
     glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAniso);
 #else
-    // EXT_texture_filter_anisotropic is an opt-in extension in WebGL2; leave aniso=1
-    // (off) so the loop below skips the GL_TEXTURE_MAX_ANISOTROPY_EXT sampler param.
-    fprintf(stderr, "[sampler] skipped aniso query; entering loop\n"); fflush(stderr);
+    // EXT_texture_filter_anisotropic is opt-in on WebGL2; leave anisotropy off.
 #endif
     const float aniso = maxAniso < 16.0f ? maxAniso : 16.0f;
     for (int i = 0; i < 8; i++)
